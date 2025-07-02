@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ThePlanner.Green - Map Interface</title>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Montserrat:wght@400;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v8.2.0/dist/ol.css">
+    <link rel="stylesheet" href="index.css">
+<script type="importmap">
+{
+  "imports": {
+    "ol": "https://esm.sh/ol@v8.2.0",
+    "ol/": "https://esm.sh/ol@v8.2.0/",
+    "jspdf": "https://esm.sh/jspdf@2.5.1",
+    "html2canvas": "https://esm.sh/html2canvas@1.4.1",
+    "@google/genai": "https://esm.sh/@google/genai@^1.7.0"
+  }
+}
+</script>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body>
+    <div id="map"></div>
+
+    <div id="control-panel" class="floating-panel main-panel">
+        <div class="panel-header">
+            <h2>Planner Tools</h2>
+            <button id="toggle-panel-btn" aria-label="Toggle control panel" aria-expanded="true">－</button>
+        </div>
+        <div class="panel-content">
+            <div class="panel-tabs">
+                <button class="panel-tab active" data-tab="setup">1. Setup</button>
+                <button class="panel-tab" data-tab="draw">2. Draw</button>
+                <button class="panel-tab" data-tab="analyze">3. Analyze</button>
+            </div>
+
+            <!-- Setup Tab -->
+            <div id="tab-setup" class="panel-tab-content active">
+                <section class="hero-section">
+                    <div class="hero-content">
+                        <div class="interactive-hero-feature">
+                             <div class="feature-step">
+                                <label for="project-persona">👤 Project Persona</label>
+                                <select id="project-persona" name="project-persona" aria-label="Select your project persona">
+                                    <option value="Land Owner">🏡 Land Owner</option>
+                                    <option value="Permaculture Designer">🌱 Permaculture Designer</option>
+                                    <option value="ESG Analyst">📊 ESG Analyst</option>
+                                    <option value="Urban Planner">🏙️ Urban Planner</option>
+                                    <option value="Architect/Builder">🏗️ Architect/Builder</option>
+                                    <option value="Agroforestry Expert">🌳 Agroforestry Expert</option>
+                                    <option value="CSR Fund Manager">💼 CSR Fund Manager</option>
+                                    <option value="Investor/VC">💰 Investor/VC</option>
+                                    <option value="Indigenous Community Rep">🌿 Indigenous Community Rep</option>
+                                    <option value="Govt/Policy Maker">🏛️ Govt/Policy Maker</option>
+                                </select>
+                            </div>
+                            <div class="feature-step">
+                                <label for="land-location">📍 Enter Land Location</label>
+                                <div class="input-with-button">
+                                    <input type="text" id="land-location" name="land-location" placeholder="Address, lat,lon (e.g., 40.7128, -74.0060)">
+                                    <button id="get-soil-type-btn" class="cta-button">Soil Type</button>
+                                </div>
+                                <div id="soil-type-output" class="feature-output-description">
+                                    Map will center. Click 'Soil Type' for analysis.
+                                </div>
+                            </div>
+                            <div class="feature-step">
+                                <label for="define-purpose">🧱 Define Purpose</label>
+                                <select id="define-purpose" name="define-purpose" aria-label="Define project purpose">
+                                    <option value="" disabled selected>Select purpose...</option>
+                                    <optgroup label="Development & Construction">
+                                        <option value="residential-development">Residential Development</option>
+                                        <option value="commercial-mixed-use">Commercial / Mixed-Use Project</option>
+                                        <option value="industrial-logistics">Industrial Park / Logistics Hub</option>
+                                        <option value="institutional-campus">Institutional Campus (School, Hospital)</option>
+                                        <option value="eco-resort-tourism">Eco-Resort / Tourism Facility</option>
+                                    </optgroup>
+                                    <optgroup label="Agriculture & Land Management">
+                                        <option value="permaculture-design">Permaculture Design</option>
+                                        <option value="organic-farming">Organic Farming & Horticulture</option>
+                                        <option value="agroforestry-system">Agroforestry System</option>
+                                        <option value="managed-timber">Managed Timber Plantation</option>
+                                        <option value="livestock-dairy">Livestock & Dairy Farming</option>
+                                    </optgroup>
+                                    <optgroup label="Conservation & Restoration">
+                                        <option value="ecological-restoration">Ecological Restoration / Rewilding</option>
+                                        <option value="watershed-management">Watershed Management</option>
+                                        <option value="biodiversity-conservation">Biodiversity Conservation</option>
+                                        <option value="afforestation">Afforestation / Reforestation</option>
+                                        <option value="soil-reclamation">Soil & Land Reclamation</option>
+                                    </optgroup>
+                                    <optgroup label="Community & Public Works">
+                                        <option value="community-infrastructure">Community Infrastructure Project</option>
+                                        <option value="public-park">Public Park / Recreational Space</option>
+                                        <option value="township-planning">Village/Township Planning</option>
+                                        <option value="csr-project">Corporate Social Responsibility (CSR) Project</option>
+                                        <option value="waste-management">Waste Management Facility</option>
+                                    </optgroup>
+                                    <optgroup label="Analysis & Assessment">
+                                        <option value="land-suitability-analysis">Land Suitability Analysis</option>
+                                        <option value="eia">Environmental Impact Assessment (EIA)</option>
+                                        <option value="feasibility-study">Site Feasibility Study</option>
+                                        <option value="resource-management-plan">Resource Management Plan</option>
+                                    </optgroup>
+                                </select>
+                                <p class="feature-output-description">AI generates use case alignment.</p>
+                            </div>
+                            <div class="feature-step">
+                                <label for="sustainability-goal">🌿 Sustainability Goal</label>
+                                <select id="sustainability-goal" name="sustainability-goal" aria-label="Select sustainability goal">
+                                    <option value="" disabled selected>Select goal...</option>
+                                     <optgroup label="Economic Viability">
+                                        <option value="roi">Return on Investment (ROI)</option>
+                                        <option value="green-premium">Green Premium & Asset Value</option>
+                                        <option value="operational-efficiency">Operational Efficiency & Cost Savings</option>
+                                        <option value="sustainable-livelihoods">Sustainable Livelihood Creation</option>
+                                    </optgroup>
+                                    <optgroup label="Environmental Stewardship">
+                                        <option value="carbon-offset">Carbon Sequestration & Offset</option>
+                                        <option value="water-security">Water Security & Conservation</option>
+                                        <option value="biodiversity-enhancement">Biodiversity Enhancement</option>
+                                        <option value="circular-economy">Waste Reduction & Circular Economy</option>
+                                        <option value="renewable-energy">Renewable Energy Integration</option>
+                                    </optgroup>
+                                    <optgroup label="Social Equity & Well-being">
+                                        <option value="food-security">Food Security & Local Production</option>
+                                        <option value="community-health">Community Health & Recreation</option>
+                                        <option value="cultural-heritage">Cultural Heritage Preservation</option>
+                                        <option value="climate-resilience">Climate Resilience & Adaptation</option>
+                                        <option value="education-research">Educational & Research Value</option>
+                                    </optgroup>
+                                </select>
+                                <p class="feature-output-description">Custom green blueprint generated (PDF/Email).</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+                 <section class="land-classification-section" aria-labelledby="land-classification-title">
+                    <h3 id="land-classification-title">Land Classification</h3>
+                    <div class="feature-step">
+                        <label for="land-type-select">Land Type</label>
+                        <select id="land-type-select" name="land-type-select" aria-label="Select land type">
+                            <option value="" disabled selected>Select type...</option>
+                        </select>
+                    </div>
+                    <div class="feature-step">
+                        <label for="use-case-category-select">Use Case Category</label>
+                        <select id="use-case-category-select" name="use-case-category-select" aria-label="Select use case category" disabled>
+                            <option value="" disabled selected>Select category...</option>
+                        </select>
+                    </div>
+                    <div class="feature-step">
+                        <label for="example-select">Example</label>
+                        <select id="example-select" name="example-select" aria-label="Select example" disabled>
+                            <option value="" disabled selected>Select example...</option>
+                        </select>
+                    </div>
+                </section>
+                <div class="setup-navigation">
+                    <button id="next-to-draw-btn" class="cta-button cta-primary">Next: Draw Features &rarr;</button>
+                </div>
+            </div>
+
+            <!-- Draw Tab -->
+            <div id="tab-draw" class="panel-tab-content">
+                <section class="drawing-tools-section" aria-labelledby="drawing-tools-title">
+                    <h3 id="drawing-tools-title">Feature Library</h3>
+                    <div id="feature-library" class="feature-library">
+                        <!-- Feature library content will be dynamically generated -->
+                    </div>
+                </section>
+
+                <section class="feature-list-section" aria-labelledby="feature-list-title">
+                     <h3 id="feature-list-title">Mapped Features</h3>
+                     <ul id="measurement-output" class="measurement-output feature-list" aria-live="polite">
+                        <li>Select a feature from the library to begin drawing.</li>
+                    </ul>
+                    <p id="measurement-note" class="measurement-note-text">
+                        Note: Measurements are actual geodesic values.
+                    </p>
+                </section>
+
+                <section id="tagging-section" aria-labelledby="tagging-section-title">
+                    <h4 id="tagging-section-title">Selected Feature Actions</h4>
+                    <p id="selected-feature-indicator">No feature selected. Click a feature on the map to select it.</p>
+                    <div class="tag-input-group">
+                        <label for="feature-tag-input" class="sr-only">Enter Tag:</label>
+                        <input type="text" id="feature-tag-input" placeholder="Enter tag..." disabled>
+                        <button id="save-tag-btn" class="cta-button" disabled>Save Tag</button>
+                    </div>
+                    <div class="feature-actions-group">
+                        <button id="edit-geometry-btn" class="cta-button action-btn edit-btn" disabled>Edit Shape</button>
+                        <button id="delete-feature-btn" class="cta-button action-btn delete-btn" disabled>Delete Feature</button>
+                    </div>
+                </section>
+            </div>
+
+            <!-- Analyze Tab -->
+             <div id="tab-analyze" class="panel-tab-content">
+                 <section class="analysis-section" aria-labelledby="analysis-title">
+                     <h3 id="analysis-title">AI Blueprint & Analysis</h3>
+                     <p class="analysis-description">Generate a comprehensive report based on your project setup and mapped features.</p>
+                      <div class="cta-buttons">
+                        <button id="generate-blueprint-btn" class="cta-primary" aria-label="Generate AI Blueprint" disabled>✨ Generate AI Blueprint</button>
+                    </div>
+                 </section>
+                 
+                 <section class="metrics-section" aria-labelledby="metrics-title">
+                     <h3 id="metrics-title">Sustainability Score</h3>
+                     <div class="metrics-grid main-score-container">
+                        <div class="metric-card main-score-card">
+                            <h4 id="sustainability-score-value" class="main-score-value">0</h4>
+                            <p class="main-score-label">Overall Score</p>
+                        </div>
+                    </div>
+                    <div class="metrics-grid sub-scores-container">
+                        <div class="metric-card">
+                            <h4>Ecological Health</h4>
+                            <p id="ecological-score-value" class="metric-value">0</p>
+                            <p class="metric-description">Biodiversity & Water</p>
+                        </div>
+                        <div class="metric-card">
+                            <h4>Development Efficiency</h4>
+                            <p id="efficiency-score-value" class="metric-value">0</p>
+                             <p class="metric-description">Layout & Infrastructure</p>
+                        </div>
+                    </div>
+                    <p class="analysis-description metric-explainer">
+                        This score reflects the regenerative potential of your plan based on your persona and mapped features. Higher is better!
+                    </p>
+                 </section>
+
+             </div>
+        </div>
+    </div>
+
+    <div id="drawing-tools-panel" class="floating-panel icon-toolbar">
+        <button id="start-app-tour-btn" class="tool-btn icon-btn" aria-label="Start App Tour" title="Start App Tour">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75c-.25.25-.51.48-.77.68-.4.3-1.03.77-1.03 1.57h-2c0-1.1.45-2.1 1.17-2.83.59-.58 1.4-1.25 1.4-2.17 0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5H9c0-1.66 1.34-3 3-3s3 1.34 3 3c0 .85-.5 1.55-1.93 2.25z"/></svg>
+        </button>
+        <button id="select-features-btn" class="tool-btn icon-btn" aria-label="Select features" title="Select Features">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M13.621 3.535L4.001 13.156c-.39.39-.39 1.023 0 1.414l5.303 5.303c.39.39 1.023.39 1.414 0l9.621-9.621a.997.997 0 000-1.414L15.035 3.535a.997.997 0 00-1.414 0z"/>
+            </svg>
+        </button>
+        <button id="auto-generate-plot-btn" class="tool-btn icon-btn" aria-label="Auto-generate plot from point" title="Auto-Generate Plot (AI)">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 16c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zM5.5 8.5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zm13 0c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zM12 9.5c-1.38 0-2.5 1.12-2.5 2.5s1.12 2.5 2.5 2.5 2.5-1.12 2.5-2.5-1.12-2.5-2.5-2.5zM19 3.5L17.5 5l-1.5-1.5L17.5 2l1.5 1.5zM5 17.5l-1.5 1.5L5 20.5l1.5-1.5-1.5-1.5z"/></svg>
+        </button>
+        <button id="measure-tools-btn" class="tool-btn icon-btn" aria-label="Measurement tools" title="Measure Tools">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M21 6H3C2.45 6 2 6.45 2 7V8C2 8.55 2.45 9 3 9H4V18C4 19.11 4.9 20 6 20H18C19.11 20 20 19.11 20 18V9H21C21.55 9 22 8.55 22 8V7C22 6.45 21.55 6 21 6M6 18V9H8V18H6M10 18V9H14V18H10M16 18V9H18V18H16Z" /></svg>
+        </button>
+        <button id="undo-btn" class="tool-btn icon-btn" aria-label="Undo last action" title="Undo Last Action" disabled>
+             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12.5 8C9.85 8 7.45 8.99 5.6 10.6L2 7V16H11L7.38 12.38C8.77 11.22 10.54 10.5 12.5 10.5C16.04 10.5 19.05 12.81 20.1 16L22.47 15.22C21.08 11.03 17.15 8 12.5 8Z"/></svg>
+        </button>
+        <button id="redo-btn" class="tool-btn icon-btn" aria-label="Redo last action" title="Redo Last Action" disabled>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M11.5 8C14.15 8 16.55 8.99 18.4 10.6L22 7V16H13L16.62 12.38C15.23 11.22 13.46 10.5 11.5 10.5C7.96 10.5 4.95 12.81 3.9 16L1.53 15.22C2.92 11.03 6.85 8 11.5 8Z"/></svg>
+        </button>
+        <button id="focus-on-drawings-btn" class="tool-btn icon-btn" aria-label="Focus on drawings" title="Focus on Drawings" disabled>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M3 11V3h8v2H5v6H3zm0 10v-6H5v6h6v2H3v-2zm18 0v-2h-6v2h6zm0-10V5h-6V3h8v8h-2z"/>
+            </svg>
+        </button>
+        <button id="export-geojson-btn" class="tool-btn icon-btn" aria-label="Export as GeoJSON" title="Export as GeoJSON" disabled>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M9.4 7.4L8 6l-6 6 6 6 1.4-1.4L4.8 12l4.6-4.6zM14.6 16.6L16 18l6-6-6-6-1.4 1.4L19.2 12l-4.6 4.6z"/>
+            </svg>
+        </button>
+        <button id="export-kml-btn" class="tool-btn icon-btn" aria-label="Export as KML" title="Export as KML" disabled>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93s3.05-7.44 7-7.93v15.86z"/>
+            </svg>
+        </button>
+         <button id="save-session-btn" class="tool-btn icon-btn" aria-label="Save current session" title="Save Session">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M17 3H5C3.89 3 3 3.9 3 5V19C3 20.1 3.89 21 5 21H19C20.1 21 21 20.1 21 19V7L17 3M19 19H5V5H16.17L19 7.83V19M12 12C10.34 12 9 13.34 9 15S10.34 18 12 18 15 16.66 15 15 13.66 12 12 12M6 6H15V10H6V6Z" /></svg>
+        </button>
+        <button id="clear-drawings-btn" class="tool-btn icon-btn clear-btn" aria-label="Clear all drawings" title="Clear Drawings">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12Zm2.46-7.12l1.41-1.41L12 12.59l2.12-2.12l1.41 1.41L13.41 14l2.12 2.12l-1.41 1.41L12 15.41l-2.12 2.12l-1.41-1.41L10.59 14l-2.13-2.12ZM15.5 4l-1-1h-5l-1 1H5v2h14V4z"/></svg>
+        </button>
+    </div>
+
+    <div id="layers-legend-panel" class="floating-panel layers-legend-panel">
+        <div class="panel-header">
+            <h2>Layers & Legend</h2>
+            <button id="toggle-legend-btn" aria-label="Toggle layers and legend panel" aria-expanded="true">－</button>
+        </div>
+        <div class="panel-content">
+            <div class="legend-section" id="base-maps-section">
+                <h3>Base Maps</h3>
+                <div class="base-map-controls">
+                    <button id="current-location-btn" class="tool-btn icon-btn" aria-label="Find My Location" title="Find My Location">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V2h-2v1.06C6.83 3.52 3.52 6.83 3.06 11H2v2h1.06c.46 4.17 3.77 7.48 7.94 7.94V22h2v-1.06c4.17-.46 7.48-3.77 7.94-7.94H22v-2h-1.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"/></svg>
+                    </button>
+                    <button id="street-view-btn" class="tool-btn icon-btn" aria-label="Street Map View" title="Street View">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M18.25 3A2.75 2.75 0 0015.5 5.75V15.5H8.5V5.75A2.75 2.75 0 005.75 3H4v18h2v-7h7v7h2V8.5A2.5 2.5 0 0012.5 6H10V3h2.5A2.5 2.5 0 0015 5.5V3h1.5a2.75 2.75 0 002.75-2.75V3z"/></svg>
+                    </button>
+                    <button id="satellite-view-btn" class="tool-btn icon-btn" aria-label="Satellite Imagery View" title="Satellite View">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93s3.05-7.44 7-7.93v15.86zm2-15.86c1.03.13 2 .45 2.87.93L15 6.84V4.07zM15 9.16v3.68l2.87 2.15c.16-.5.27-1.02.34-1.57L15 9.16zm-1.87 7.77C12.56 17 12 16.03 12 15s.56-2 1.13-1.93v3.86zM17.89 12.87l-2.89-2.17V7.16c.9.22 1.73.58 2.47 1.05l.42-.42c-.8-.5-1.7- .87-2.68-1.07v-1.7c1.38.19 2.65.71 3.74 1.45l-1.91 1.91.01.01L19.5 12c-.07.55-.18 1.08-.34 1.57l-1.27-.96z"/></svg>
+                    </button>
+                    <button id="terrain-view-btn" class="tool-btn icon-btn" aria-label="Terrain Map View" title="Terrain View">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M5 16h3v-5l2.5 2.5l4-4l3.5 3.5V16H22V8l-6-6l-6 6l-6-6L2 8v8h3z"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <div class="legend-section" id="feature-legend-section">
+                <h3>Feature Legend</h3>
+                <div id="feature-legend-container">
+                    <p class="legend-placeholder">Draw features on the map to see them here.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="map-tooltip" class="map-tooltip"></div>
+    <div id="measure-tooltip" class="map-tooltip measure-tooltip"></div>
+    
+    <div id="north-arrow" class="hidden">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="#333" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M50 10 L50 90" />
+            <path d="M50 10 L35 30" />
+            <path d="M50 10 L65 30" />
+        </svg>
+        <span>N</span>
+    </div>
+
+    <div id="blueprint-modal-backdrop" class="blueprint-modal-backdrop hidden">
+        <div id="blueprint-modal" class="blueprint-modal">
+            <div class="blueprint-modal-header">
+                <h3>Preliminary Green Blueprint</h3>
+                <button id="blueprint-close-btn" aria-label="Close blueprint viewer">&times;</button>
+            </div>
+            <div id="blueprint-modal-content-wrapper" class="blueprint-modal-content-wrapper">
+                <div id="blueprint-content" class="blueprint-content">
+                    <!-- AI-generated content will be inserted here -->
+                </div>
+            </div>
+            <div class="blueprint-modal-footer">
+                <button id="blueprint-email-btn" class="cta-button action-btn">📧 Email Blueprint</button>
+                <button id="blueprint-download-pdf-btn" class="cta-button action-btn edit-btn">📄 Download as PDF</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Onboarding Tour Elements -->
+    <div id="onboarding-backdrop" class="hidden">
+        <div id="welcome-modal" class="floating-panel">
+            <h3>Welcome to Green Planner AI</h3>
+            <p>Your AI-powered Land Intelligence Engine. Let's map, plan, and build a sustainable future together.</p>
+            <div class="welcome-buttons">
+                <button id="start-tour-btn" class="cta-primary">Start Tour</button>
+                <button id="skip-tour-btn" class="cta-button">Skip for Now</button>
+            </div>
+        </div>
+    </div>
+    <div id="tour-tip" class="hidden">
+        <div id="tour-tip-content">
+            <h4 id="tour-tip-title"></h4>
+            <p id="tour-tip-text"></p>
+        </div>
+        <div class="tour-tip-nav">
+            <span id="tour-step-counter"></span>
+            <button id="tour-prev-btn">&laquo; Prev</button>
+            <button id="tour-next-btn">Next &raquo;</button>
+            <button id="tour-end-btn">End Tour</button>
+        </div>
+    </div>
+
+    <!-- AI Chat Widget -->
+    <button id="chat-toggle-btn" aria-label="Open AI Chat Assistant" title="AI Green Planner Assistant">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM9.5 13.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm5 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm5 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>
+    </button>
+    <div id="chat-widget" class="floating-panel hidden">
+      <div class="panel-header chat-header">
+        <h3>AI Assistant</h3>
+        <button id="chat-close-btn" aria-label="Close chat">－</button>
+      </div>
+      <div id="chat-messages" class="panel-content">
+        <div class="chat-message ai-message">
+            <p>Hello! I'm your AI land planning assistant. How can I help you with your project today? Feel free to ask me anything about your map.</p>
+        </div>
+      </div>
+      <form id="chat-input-form">
+        <input type="text" id="chat-input" placeholder="Ask about your project..." autocomplete="off">
+        <button id="chat-send-btn" type="submit" aria-label="Send message">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+        </button>
+      </form>
+    </div>
+
+    <script type="module" src="index.tsx"></script>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>

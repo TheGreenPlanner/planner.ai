@@ -1,0 +1,8 @@
+{
+  "name": "ThePlanner.Green",
+  "description": "AI-powered platform for sustainable land development. Map, plan, build, and sustain green projects.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "prompt": ""
+}
