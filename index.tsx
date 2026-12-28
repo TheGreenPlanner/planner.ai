@@ -96,6 +96,70 @@ let terrainLayer: TileLayer<XYZ>;
 const MAP_PROJECTION = 'EPSG:3857'; // Web Mercator
 const GEODESIC_PROJECTION = 'EPSG:4326'; // WGS84 for geodesic calculations
 
+interface SiteCoordinates {
+    lat: number;
+    lng: number;
+}
+
+type DataProvenance = 'API_ESTIMATE' | 'REGIONAL_ASSUMPTION' | 'VERIFIED' | 'MISSING_DATA' | 'COMPUTED';
+
+interface SiteAnalysis {
+    coords: SiteCoordinates;
+    fetchedAtIso: string;
+    soil: {
+        provenance: DataProvenance;
+        source: string;
+        summary: string;
+        phEstimate?: number;
+        clayPercent?: number;
+        siltPercent?: number;
+        sandPercent?: number;
+        drainageRisk: 'low' | 'moderate' | 'high' | 'unknown';
+    };
+    sunPath: {
+        provenance: DataProvenance;
+        sunrise?: string;
+        sunset?: string;
+        winterNoonAltDeg: number;
+        summerNoonAltDeg: number;
+        ghiWm2?: number;
+        dailyGhiMJm2?: number;
+    };
+    wind: {
+        provenance: DataProvenance;
+        speedMs?: number;
+        gustMs?: number;
+        directionDeg?: number;
+        calmHourPercent?: number;
+        stagnationFlag?: boolean;
+    };
+    aqi: {
+        provenance: DataProvenance;
+        usAqi?: number;
+        pm25?: number;
+        pm10?: number;
+        no2?: number;
+        o3?: number;
+        category: 'Good' | 'Moderate' | 'USG' | 'Unhealthy' | 'Very Unhealthy' | 'Hazardous' | 'Unavailable';
+        hourlyAqi: number[];
+        peak24h?: number;
+        peak7d?: number;
+        ventilationRisk: boolean;
+    };
+    scores: {
+        ecological: number | null;
+        development: number | null;
+        overall: number | null;
+    };
+    sourceErrors: string[];
+}
+
+let activeCoords: SiteCoordinates | null = null;
+let siteAnalysis: SiteAnalysis | null = null;
+let siteAnalysisRequestId = 0;
+let siteWindOverlay: Overlay | null = null;
+let siteWindArrowElement: HTMLElement | null = null;
+
 // --- Undo/Redo State ---
 interface Action {
     type: 'add' | 'remove-one' | 'clear' | 'modify';
@@ -484,6 +548,18 @@ if (mapElement) {
         ]),
     });
 
+    siteWindArrowElement = document.createElement('div');
+    siteWindArrowElement.className = 'site-wind-map-arrow hidden';
+    siteWindArrowElement.setAttribute('aria-label', 'Wind direction at active site');
+    siteWindArrowElement.innerHTML = '<span aria-hidden="true">↑</span>';
+    siteWindOverlay = new Overlay({
+        element: siteWindArrowElement,
+        offset: [22, -20],
+        positioning: 'center-center',
+        stopEvent: false,
+    });
+    olMap.addOverlay(siteWindOverlay);
+
     mapTooltipElement = document.getElementById('map-tooltip');
     if (mapTooltipElement) {
         tooltipOverlay = new Overlay({
@@ -656,6 +732,21 @@ const chatSendBtn = document.getElementById('chat-send-btn') as HTMLButtonElemen
 const sustainabilityScoreValueEl = document.getElementById('sustainability-score-value');
 const ecologicalScoreValueEl = document.getElementById('ecological-score-value');
 const efficiencyScoreValueEl = document.getElementById('efficiency-score-value');
+const scoreMethodExplainerEl = document.getElementById('score-method-explainer');
+const siteAnalysisStatusEl = document.getElementById('site-analysis-status');
+const siteAnalysisCoordinatesEl = document.getElementById('site-analysis-coordinates');
+const soilBaselineValueEl = document.getElementById('soil-baseline-value');
+const soilBaselineProvenanceEl = document.getElementById('soil-baseline-provenance');
+const sunBaselineValueEl = document.getElementById('sun-baseline-value');
+const sunBaselineProvenanceEl = document.getElementById('sun-baseline-provenance');
+const sunPathChartEl = document.getElementById('sun-path-chart');
+const windBaselineValueEl = document.getElementById('wind-baseline-value');
+const windBaselineProvenanceEl = document.getElementById('wind-baseline-provenance');
+const windCompassArrowEl = document.getElementById('wind-compass-arrow');
+const aqiBaselineValueEl = document.getElementById('aqi-baseline-value');
+const aqiBaselineProvenanceEl = document.getElementById('aqi-baseline-provenance');
+const aqiSparklineEl = document.getElementById('aqi-sparkline');
+const siteScoreBreakdownEl = document.getElementById('site-score-breakdown');
 
 // Onboarding Tour Elements
 const onboardingBackdrop = document.getElementById('onboarding-backdrop') as HTMLElement | null;
@@ -816,67 +907,583 @@ if (chatInputForm && chatInput && chatSendBtn && chatMessagesContainer) {
 }
 
 /**
- * Fetches environmental data for a specific location, intended for the blueprint.
- * This is called on-demand to avoid rate-limiting issues.
- * @param location The string location to geocode and analyze.
- * @returns A formatted string with environmental data or an error message.
+ * Parses decimal coordinates or coordinate pairs embedded in a Google Maps URL.
  */
-async function fetchEnvironmentalDataForBlueprint(location: string): Promise<string> {
-    if (!ai || !location) {
-        return "Not available.";
-    }
+function parseCoordinates(location: string): SiteCoordinates | null {
+    const parsePair = (value: string): SiteCoordinates | null => {
+        const match = value.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*(?:,|\s)\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+        if (!match) return null;
+
+        const lat = Number(match[1]);
+        const lng = Number(match[2]);
+        if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+            throw new Error("Latitude must be between -90 and 90, and longitude must be between -180 and 180.");
+        }
+        return { lat, lng };
+    };
+
+    const directPair = parsePair(location);
+    if (directPair) return directPair;
 
     try {
-        // Step 1: Geocode the location to get lat/lon
-        const geocodeResponse = await ai.models.generateContent({
-            model: "gemini-2.5-flash-preview-04-17",
-            contents: `Geocode the following location and return only a raw JSON object with "lat" and "lon" keys. Location: "${location}"`,
-            config: { responseMimeType: "application/json" }
-        });
-
-        let geoJsonStr = geocodeResponse.text.trim();
-        const fenceRegex = /^```(\w*)?\s*\n?(.*?)\n?\s*```$/s;
-        let match = geoJsonStr.match(fenceRegex);
-        if (match && match[2]) {
-            geoJsonStr = match[2].trim();
-        }
-        const coordsRaw = JSON.parse(geoJsonStr);
-
-        const coords = {
-            lat: parseFloat(coordsRaw.lat),
-            lon: parseFloat(coordsRaw.lon)
-        };
-        
-        if (isNaN(coords.lat) || isNaN(coords.lon)) {
-            throw new Error("Could not determine valid coordinates from the location provided.");
+        const url = new URL(location);
+        const coordinatePair = url.searchParams.get('query')
+            || url.searchParams.get('q')
+            || url.searchParams.get('ll');
+        if (coordinatePair) {
+            const queryCoordinates = parsePair(coordinatePair);
+            if (queryCoordinates) return queryCoordinates;
         }
 
-        // Step 2: Get environmental data for the coordinates
-        const envResponse = await ai.models.generateContent({
-            model: "gemini-2.5-flash-preview-04-17",
-            contents: `For the location at latitude ${coords.lat.toFixed(5)} and longitude ${coords.lon.toFixed(5)}, provide the current environmental data. Return a single, raw JSON object with "temperature_celsius", "aqi", and "humidity_percent" keys. Do not include markdown.`,
-            config: { responseMimeType: "application/json" }
-        });
+        const pathMatch = url.pathname.match(/@(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/);
+        if (pathMatch) return parsePair(`${pathMatch[1]},${pathMatch[2]}`);
 
-        let envJsonStr = envResponse.text.trim();
-        match = envJsonStr.match(fenceRegex);
-        if (match && match[2]) {
-            envJsonStr = match[2].trim();
-        }
-        const data = JSON.parse(envJsonStr);
-
-        const temp = data.temperature_celsius !== undefined ? `${Math.round(data.temperature_celsius)}°C` : 'N/A';
-        const aqi = data.aqi !== undefined ? `${data.aqi}` : 'N/A';
-        const humidity = data.humidity_percent !== undefined ? `${Math.round(data.humidity_percent)}%` : 'N/A';
-
-        return `Temperature: ${temp}, AQI: ${aqi}, Humidity: ${humidity}`;
-
+        const encodedPairMatch = location.match(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
+        if (encodedPairMatch) return parsePair(`${encodedPairMatch[1]},${encodedPairMatch[2]}`);
     } catch (error) {
-        console.error("Failed to fetch environmental data for blueprint:", error);
-        return "Could not be determined at this time due to a server error.";
+        if (error instanceof Error && error.message.startsWith("Latitude must")) throw error;
+    }
+
+    return null;
+}
+
+interface OpenMeteoResponse {
+    utc_offset_seconds?: number;
+    current?: Record<string, unknown>;
+    hourly?: Record<string, unknown>;
+    daily?: Record<string, unknown>;
+}
+
+interface SoilGridsResponse {
+    properties?: {
+        layers?: Array<{
+            name?: string;
+            depths?: Array<{ values?: { mean?: number } }>;
+        }>;
+    };
+}
+
+async function fetchJson(url: string, timeoutMs = 7000): Promise<unknown> {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}.`);
+        return await response.json();
+    } finally {
+        window.clearTimeout(timeout);
     }
 }
 
+async function geocodeLocation(location: string): Promise<SiteCoordinates> {
+    const params = new URLSearchParams({ format: 'jsonv2', limit: '1', q: location });
+    const results = await fetchJson(`https://nominatim.openstreetmap.org/search?${params.toString()}`);
+    if (!Array.isArray(results) || results.length === 0) {
+        throw new Error('No matching address was found. Try a more specific address or enter latitude, longitude.');
+    }
+
+    const firstResult = results[0] as { lat?: string; lon?: string };
+    const lat = Number(firstResult.lat);
+    const lng = Number(firstResult.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        throw new Error('Address lookup returned invalid coordinates.');
+    }
+    return { lat, lng };
+}
+
+function getNumber(record: Record<string, unknown> | undefined, key: string): number | undefined {
+    const value = record?.[key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+    return value;
+}
+
+function isSiteCoordinates(value: unknown): value is SiteCoordinates {
+    if (!value || typeof value !== 'object') return false;
+    const coords = value as Record<string, unknown>;
+    return typeof coords.lat === 'number' &&
+        Number.isFinite(coords.lat) &&
+        coords.lat >= -90 &&
+        coords.lat <= 90 &&
+        typeof coords.lng === 'number' &&
+        Number.isFinite(coords.lng) &&
+        coords.lng >= -180 &&
+        coords.lng <= 180;
+}
+
+function distanceBetweenCoordinatesKm(first: SiteCoordinates, second: SiteCoordinates): number {
+    const radians = (degrees: number) => degrees * Math.PI / 180;
+    const deltaLat = radians(second.lat - first.lat);
+    const deltaLng = radians(second.lng - first.lng);
+    const haversine = Math.sin(deltaLat / 2) ** 2 +
+        Math.cos(radians(first.lat)) * Math.cos(radians(second.lat)) *
+        Math.sin(deltaLng / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
+
+function isNearManjhawali(coords: SiteCoordinates): boolean {
+    return distanceBetweenCoordinatesKm(coords, { lat: 28.37473, lng: 77.45875 }) <= 15;
+}
+
+function getSeriesLastHours(times: unknown, values: unknown, hours: number): number[] {
+    if (!Array.isArray(times) || !Array.isArray(values)) return [];
+    const cutoff = Date.now() - hours * 60 * 60 * 1000;
+    const samples = times
+        .map((time, index) => ({
+            time: typeof time === 'number' ? time * 1000 : Date.parse(String(time)),
+            value: values[index],
+        }))
+        .filter((sample): sample is { time: number; value: number } =>
+            Number.isFinite(sample.time) &&
+            sample.time >= cutoff &&
+            sample.time <= Date.now() &&
+            typeof sample.value === 'number' &&
+            Number.isFinite(sample.value)
+        )
+        .slice(-Math.ceil(hours))
+        .map(sample => sample.value);
+    return samples;
+}
+
+function getSoilLayerValue(data: SoilGridsResponse | null, name: string): number | undefined {
+    const layer = data?.properties?.layers?.find(item => item.name === name);
+    const mean = layer?.depths?.[0]?.values?.mean;
+    return typeof mean === 'number' && Number.isFinite(mean) ? mean : undefined;
+}
+
+async function generateSiteAnalysis(coords: SiteCoordinates): Promise<SiteAnalysis> {
+    const soilParams = new URLSearchParams({
+        lon: String(coords.lng),
+        lat: String(coords.lat),
+        depth: '0-5cm',
+        value: 'mean',
+    });
+    ['phh2o', 'clay', 'silt', 'sand'].forEach(property => soilParams.append('property', property));
+
+    const weatherParams = new URLSearchParams({
+        latitude: String(coords.lat),
+        longitude: String(coords.lng),
+        current: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m,shortwave_radiation',
+        hourly: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m,shortwave_radiation',
+        daily: 'sunrise,sunset,shortwave_radiation_sum',
+        past_days: '1',
+        forecast_days: '1',
+        timezone: 'auto',
+        timeformat: 'unixtime',
+        wind_speed_unit: 'ms',
+    });
+    const airParams = new URLSearchParams({
+        latitude: String(coords.lat),
+        longitude: String(coords.lng),
+        current: 'us_aqi,pm10,pm2_5,nitrogen_dioxide,ozone',
+        hourly: 'us_aqi,pm10,pm2_5,nitrogen_dioxide,ozone',
+        past_days: '7',
+        forecast_days: '1',
+        timezone: 'auto',
+        timeformat: 'unixtime',
+    });
+
+    const [soilResult, weatherResult, airResult] = await Promise.allSettled([
+        fetchJson(`https://rest.isric.org/soilgrids/v2.0/properties/query?${soilParams.toString()}`),
+        fetchJson(`https://api.open-meteo.com/v1/forecast?${weatherParams.toString()}`),
+        fetchJson(`https://air-quality-api.open-meteo.com/v1/air-quality?${airParams.toString()}`),
+    ]);
+
+    const sourceErrors: string[] = [];
+    const getSourceData = <T,>(result: PromiseSettledResult<unknown>, source: string): T | null => {
+        if (result.status === 'fulfilled') return result.value as T;
+        console.warn(`${source} site data is unavailable:`, result.reason);
+        sourceErrors.push(source);
+        return null;
+    };
+    const soilData = getSourceData<SoilGridsResponse>(soilResult, 'SoilGrids');
+    const weather = getSourceData<OpenMeteoResponse>(weatherResult, 'Open-Meteo weather');
+    const air = getSourceData<OpenMeteoResponse>(airResult, 'Open-Meteo air quality');
+
+    const phRaw = getSoilLayerValue(soilData, 'phh2o');
+    const clayRaw = getSoilLayerValue(soilData, 'clay');
+    const siltRaw = getSoilLayerValue(soilData, 'silt');
+    const sandRaw = getSoilLayerValue(soilData, 'sand');
+    const phEstimate = phRaw === undefined ? undefined : Number((phRaw / 10).toFixed(2));
+    const clayPercent = clayRaw === undefined ? undefined : Number((clayRaw / 10).toFixed(1));
+    const siltPercent = siltRaw === undefined ? undefined : Number((siltRaw / 10).toFixed(1));
+    const sandPercent = sandRaw === undefined ? undefined : Number((sandRaw / 10).toFixed(1));
+    const hasSoilData = phEstimate !== undefined || clayPercent !== undefined || siltPercent !== undefined || sandPercent !== undefined;
+    const soilSummary = hasSoilData
+        ? `SoilGrids 0–5 cm estimate${phEstimate !== undefined ? `; pH ${phEstimate}` : ''}${clayPercent !== undefined ? `; clay ${clayPercent}%` : ''}${siltPercent !== undefined ? `; silt ${siltPercent}%` : ''}${sandPercent !== undefined ? `; sand ${sandPercent}%` : ''}. SoilGrids is a regional model, not a site survey.`
+        : isNearManjhawali(coords)
+            ? 'Regional assumption from the supplied project brief: Faridabad–Yamuna alluvial belt, with possible silty-clayey alluvium, neutral-to-moderately alkaline pH, and seasonal flood/water-table sensitivity. This is not parcel-specific; verify with SIT-206/SIT-207, a local soil test, and borelog.'
+            : 'SoilGrids data is unavailable for this request. A local soil test and borelog are needed; drainage and flood risk are unverified.';
+
+    const weatherCurrent = weather?.current;
+    const weatherHourly = weather?.hourly;
+    const weatherDaily = weather?.daily;
+    const windSpeedMs = getNumber(weatherCurrent, 'wind_speed_10m');
+    const windDirectionDeg = getNumber(weatherCurrent, 'wind_direction_10m');
+    const windGustMs = getNumber(weatherCurrent, 'wind_gusts_10m');
+    const ghiWm2 = getNumber(weatherCurrent, 'shortwave_radiation');
+    const currentTime = getNumber(weatherCurrent, 'time') ?? Date.now() / 1000;
+    const dailyTimes = Array.isArray(weatherDaily?.time) ? weatherDaily.time : [];
+    const dayIndex = dailyTimes.findIndex((time, index) => {
+        const start = typeof time === 'number' ? time : Date.parse(String(time)) / 1000;
+        const nextTime = dailyTimes[index + 1];
+        const end = typeof nextTime === 'number' ? nextTime : nextTime === undefined ? start + 86400 : Date.parse(String(nextTime)) / 1000;
+        return currentTime >= start && currentTime < end;
+    });
+    const currentDayIndex = dayIndex >= 0 ? dayIndex : 0;
+    const getDailyValue = (key: string): unknown => {
+        const values = weatherDaily?.[key];
+        return Array.isArray(values) ? values[currentDayIndex] : undefined;
+    };
+    const dailyGhiRaw = getDailyValue('shortwave_radiation_sum');
+    const dailyGhiMJm2 = typeof dailyGhiRaw === 'number' && Number.isFinite(dailyGhiRaw) ? dailyGhiRaw : undefined;
+    const hourlyWindSpeeds = getSeriesLastHours(weatherHourly?.time, weatherHourly?.wind_speed_10m, 24);
+    const calmHourPercent = hourlyWindSpeeds.length
+        ? Math.round(hourlyWindSpeeds.filter(speed => speed < 1.5).length / hourlyWindSpeeds.length * 100)
+        : undefined;
+    const sunriseRaw = getDailyValue('sunrise');
+    const sunsetRaw = getDailyValue('sunset');
+    const siteUtcOffset = weather?.utc_offset_seconds || 0;
+    const toSiteTime = (value: unknown): string | undefined => {
+        if (typeof value === 'number') {
+            return new Date((value + siteUtcOffset) * 1000).toISOString().slice(11, 16);
+        }
+        return typeof value === 'string' ? value : undefined;
+    };
+    const sunrise = toSiteTime(sunriseRaw);
+    const sunset = toSiteTime(sunsetRaw);
+    const hasWeatherData = windSpeedMs !== undefined ||
+        windDirectionDeg !== undefined ||
+        ghiWm2 !== undefined ||
+        dailyGhiMJm2 !== undefined ||
+        sunrise !== undefined ||
+        sunset !== undefined;
+    if (weatherResult.status === 'fulfilled' && !hasWeatherData) {
+        sourceErrors.push('Open-Meteo weather (no requested values)');
+    }
+
+    const airCurrent = air?.current;
+    const airHourly = air?.hourly;
+    const aqiHourly = getSeriesLastHours(airHourly?.time, airHourly?.us_aqi, 24);
+    const aqiLast7Days = getSeriesLastHours(airHourly?.time, airHourly?.us_aqi, 168);
+    const usAqi = getNumber(airCurrent, 'us_aqi') ?? aqiHourly[aqiHourly.length - 1];
+    const pm25 = getNumber(airCurrent, 'pm2_5');
+    const pm10 = getNumber(airCurrent, 'pm10');
+    const no2 = getNumber(airCurrent, 'nitrogen_dioxide');
+    const o3 = getNumber(airCurrent, 'ozone');
+    const hasAirData = usAqi !== undefined || pm25 !== undefined || pm10 !== undefined || no2 !== undefined || o3 !== undefined;
+    if (airResult.status === 'fulfilled' && !hasAirData) {
+        sourceErrors.push('Open-Meteo air quality (no requested values)');
+    }
+    if (soilResult.status === 'fulfilled' && !hasSoilData) {
+        sourceErrors.push('SoilGrids (no requested values)');
+    }
+    const aqiCategory: SiteAnalysis['aqi']['category'] = usAqi === undefined
+        ? 'Unavailable'
+        : usAqi <= 50 ? 'Good'
+            : usAqi <= 100 ? 'Moderate'
+                : usAqi <= 150 ? 'USG'
+                    : usAqi <= 200 ? 'Unhealthy'
+                        : usAqi <= 300 ? 'Very Unhealthy'
+                            : 'Hazardous';
+
+    const winterNoonAltDeg = Number((90 - Math.abs(coords.lat) - 23.44).toFixed(1));
+    const summerNoonAltDeg = Number((90 - Math.abs(coords.lat) + 23.44).toFixed(1));
+    const ecological = usAqi === undefined
+        ? null
+        : Math.max(5, Math.min(100, 100 - Math.min(90, Math.round(usAqi / 5))));
+    const developmentInputs: number[] = [];
+    if (windSpeedMs !== undefined) developmentInputs.push(windSpeedMs < 1.2 ? 60 : 75);
+    if (dailyGhiMJm2 !== undefined) developmentInputs.push(Math.max(0, Math.min(100, Math.round(dailyGhiMJm2 / 25 * 100))));
+    const development = developmentInputs.length
+        ? Math.round(developmentInputs.reduce((sum, score) => sum + score, 0) / developmentInputs.length)
+        : null;
+
+    const soil: SiteAnalysis['soil'] = {
+        provenance: hasSoilData ? 'API_ESTIMATE' : isNearManjhawali(coords) ? 'REGIONAL_ASSUMPTION' : 'MISSING_DATA',
+        source: hasSoilData ? 'SoilGrids (ISRIC), 0–5 cm' : isNearManjhawali(coords) ? 'User-provided regional context' : 'SoilGrids unavailable',
+        summary: soilSummary,
+        phEstimate,
+        clayPercent,
+        siltPercent,
+        sandPercent,
+        drainageRisk: hasSoilData ? 'unknown' : isNearManjhawali(coords) ? 'moderate' : 'unknown',
+    };
+    const sunPath: SiteAnalysis['sunPath'] = {
+        provenance: hasWeatherData ? 'API_ESTIMATE' : 'COMPUTED',
+        sunrise,
+        sunset,
+        winterNoonAltDeg,
+        summerNoonAltDeg,
+        ghiWm2,
+        dailyGhiMJm2,
+    };
+    const wind: SiteAnalysis['wind'] = {
+        provenance: windSpeedMs !== undefined ? 'API_ESTIMATE' : 'MISSING_DATA',
+        speedMs: windSpeedMs,
+        gustMs: windGustMs,
+        directionDeg: windDirectionDeg,
+        calmHourPercent,
+        stagnationFlag: calmHourPercent !== undefined ? calmHourPercent >= 50 : undefined,
+    };
+    const aqi: SiteAnalysis['aqi'] = {
+        provenance: usAqi !== undefined ? 'API_ESTIMATE' : 'MISSING_DATA',
+        usAqi,
+        pm25,
+        pm10,
+        no2,
+        o3,
+        category: aqiCategory,
+        hourlyAqi: aqiHourly,
+        peak24h: aqiHourly.length ? Math.max(...aqiHourly) : undefined,
+        peak7d: aqiLast7Days.length ? Math.max(...aqiLast7Days) : undefined,
+        ventilationRisk: (usAqi !== undefined && usAqi > 100) || (pm25 !== undefined && pm25 > 35.4),
+    };
+    const availableScores = [ecological, development].filter((score): score is number => score !== null);
+
+    return {
+        coords,
+        fetchedAtIso: new Date().toISOString(),
+        soil,
+        sunPath,
+        wind,
+        aqi,
+        scores: {
+            ecological,
+            development,
+            overall: availableScores.length
+                ? Math.round(availableScores.reduce((sum, score) => sum + score, 0) / availableScores.length)
+                : null,
+        },
+        sourceErrors,
+    };
+}
+
+function formatSiteTime(value: string | undefined): string {
+    if (!value) return 'Unavailable';
+    if (/^\d{2}:\d{2}$/.test(value)) return value;
+    const date = new Date(typeof value === 'number' ? value * 1000 : value);
+    return Number.isNaN(date.getTime())
+        ? value
+        : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function setProvenanceBadge(element: HTMLElement | null, provenance: DataProvenance) {
+    if (!element) return;
+    element.textContent = provenance;
+    element.className = `provenance-badge provenance-${provenance.toLowerCase().replace('_', '-')}`;
+}
+
+function drawSunPath(latitude: number) {
+    const winterArc = sunPathChartEl?.querySelector('#sun-winter-arc');
+    const summerArc = sunPathChartEl?.querySelector('#sun-summer-arc');
+    if (!winterArc || !summerArc) return;
+
+    const winterAltitude = Math.max(0, Math.min(90, 90 - Math.abs(latitude) - 23.44));
+    const summerAltitude = Math.max(0, Math.min(90, 90 - Math.abs(latitude) + 23.44));
+    const makeArc = (altitude: number) => Array.from({ length: 41 }, (_, index) => {
+        const progress = index / 40;
+        const x = 10 + progress * 200;
+        const y = 90 - Math.sin(Math.PI * progress) * altitude / 90 * 78;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+
+    winterArc.setAttribute('points', makeArc(winterAltitude));
+    summerArc.setAttribute('points', makeArc(summerAltitude));
+}
+
+function drawAqiSparkline(values: number[]) {
+    if (!aqiSparklineEl) return;
+    const line = aqiSparklineEl.querySelector('#aqi-sparkline-line');
+    if (!line) return;
+    if (!values.length) {
+        line.setAttribute('points', '');
+        return;
+    }
+
+    const minValue = Math.min(...values);
+    const maxValue = Math.max(...values);
+    const range = Math.max(1, maxValue - minValue);
+    const points = values.map((value, index) => {
+        const x = values.length === 1 ? 110 : index / (values.length - 1) * 200 + 10;
+        const y = 58 - (value - minValue) / range * 46;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    line.setAttribute('points', points.join(' '));
+}
+
+function renderSiteAnalysis(analysis: SiteAnalysis | null, statusText?: string) {
+    const coords = analysis?.coords || activeCoords;
+    if (siteAnalysisCoordinatesEl) {
+        siteAnalysisCoordinatesEl.textContent = coords
+            ? `Active site: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`
+            : 'Active site: not set';
+    }
+
+    if (siteAnalysisStatusEl && statusText) siteAnalysisStatusEl.textContent = statusText;
+    if (soilBaselineValueEl) {
+        soilBaselineValueEl.textContent = analysis
+            ? `${analysis.soil.summary} Drainage/flood risk: ${analysis.soil.drainageRisk}.`
+            : 'No site data yet. Soil and drainage remain unverified.';
+    }
+    setProvenanceBadge(soilBaselineProvenanceEl, analysis?.soil.provenance || 'MISSING_DATA');
+
+    if (sunBaselineValueEl) {
+        sunBaselineValueEl.textContent = analysis
+            ? `Sunrise ${formatSiteTime(analysis.sunPath.sunrise)}; sunset ${formatSiteTime(analysis.sunPath.sunset)}. Low/high-season noon altitude ${analysis.sunPath.winterNoonAltDeg}° / ${analysis.sunPath.summerNoonAltDeg}°; GHI ${analysis.sunPath.ghiWm2 === undefined ? 'unavailable' : `${analysis.sunPath.ghiWm2} W/m²`}${analysis.sunPath.dailyGhiMJm2 === undefined ? '' : `; daily ${analysis.sunPath.dailyGhiMJm2.toFixed(1)} MJ/m²`}.`
+            : 'Solar altitude arc will appear when site coordinates are set.';
+    }
+    setProvenanceBadge(sunBaselineProvenanceEl, analysis?.sunPath.provenance || (coords ? 'COMPUTED' : 'MISSING_DATA'));
+    if (coords) drawSunPath(coords.lat);
+
+    if (windBaselineValueEl) {
+        windBaselineValueEl.textContent = analysis
+            ? `Speed ${analysis.wind.speedMs === undefined ? 'unavailable' : `${analysis.wind.speedMs.toFixed(1)} m/s`}; gust ${analysis.wind.gustMs === undefined ? 'unavailable' : `${analysis.wind.gustMs.toFixed(1)} m/s`}; from ${analysis.wind.directionDeg === undefined ? 'unavailable' : `${Math.round(analysis.wind.directionDeg)}°`}; calm hours (<1.5 m/s) ${analysis.wind.calmHourPercent === undefined ? 'unavailable' : `${analysis.wind.calmHourPercent}%`}.`
+            : 'Wind speed, direction, gusts, and calm-hour share will appear after analysis.';
+    }
+    setProvenanceBadge(windBaselineProvenanceEl, analysis?.wind.provenance || 'MISSING_DATA');
+    if (windCompassArrowEl) {
+        windCompassArrowEl.style.transform = `rotate(${analysis?.wind.directionDeg ?? 0}deg)`;
+        windCompassArrowEl.setAttribute('aria-label', analysis?.wind.directionDeg === undefined
+            ? 'Wind direction unavailable'
+            : `Wind direction from ${Math.round(analysis.wind.directionDeg)} degrees`);
+    }
+    if (siteWindArrowElement && siteWindOverlay) {
+        const arrow = siteWindArrowElement.firstElementChild as HTMLElement | null;
+        const direction = analysis?.wind.directionDeg;
+        if (coords && direction !== undefined) {
+            siteWindOverlay.setPosition(fromLonLat([coords.lng, coords.lat]));
+            if (arrow) arrow.style.transform = `rotate(${direction}deg)`;
+            siteWindArrowElement.classList.remove('hidden');
+        } else {
+            siteWindArrowElement.classList.add('hidden');
+        }
+    }
+
+    if (aqiBaselineValueEl) {
+        aqiBaselineValueEl.textContent = analysis
+            ? `US AQI ${analysis.aqi.usAqi === undefined ? 'unavailable' : Math.round(analysis.aqi.usAqi)} (${analysis.aqi.category}); PM2.5 ${analysis.aqi.pm25 === undefined ? 'unavailable' : `${analysis.aqi.pm25.toFixed(1)} µg/m³`}; PM10 ${analysis.aqi.pm10 === undefined ? 'unavailable' : `${analysis.aqi.pm10.toFixed(1)} µg/m³`}; NO₂ ${analysis.aqi.no2 === undefined ? 'unavailable' : `${analysis.aqi.no2.toFixed(1)} µg/m³`}; O₃ ${analysis.aqi.o3 === undefined ? 'unavailable' : `${analysis.aqi.o3.toFixed(1)} µg/m³`}; 24h/7d peak ${analysis.aqi.peak24h === undefined ? 'unavailable' : Math.round(analysis.aqi.peak24h)} / ${analysis.aqi.peak7d === undefined ? 'unavailable' : Math.round(analysis.aqi.peak7d)}; ventilation risk ${analysis.aqi.ventilationRisk ? 'elevated' : analysis.aqi.usAqi === undefined ? 'unknown' : 'not flagged'}.`
+            : 'AQI and particulate readings will appear after analysis.';
+    }
+    setProvenanceBadge(aqiBaselineProvenanceEl, analysis?.aqi.provenance || 'MISSING_DATA');
+    drawAqiSparkline(analysis?.aqi.hourlyAqi || []);
+
+    if (siteScoreBreakdownEl) {
+        if (!analysis) {
+            siteScoreBreakdownEl.textContent = 'Site indicators are not included until their source data is available.';
+        } else {
+            const ecological = analysis.scores.ecological === null ? 'unavailable' : `${analysis.scores.ecological}/100`;
+            const development = analysis.scores.development === null ? 'unavailable' : `${analysis.scores.development}/100`;
+            const overall = analysis.scores.overall === null ? 'unavailable' : `${analysis.scores.overall}/100`;
+            siteScoreBreakdownEl.textContent = `Site indicators: ecological ${ecological} (AQI-based); development ${development} (available wind and daily solar); combined site indicator ${overall}. Soil is shown as a source estimate and is not scored because drainage class is unavailable. Missing source data is excluded, not treated as zero.`;
+        }
+    }
+}
+
+function setActiveCoordinates(coords: SiteCoordinates | null, statusText: string) {
+    activeCoords = coords;
+    siteAnalysis = null;
+    siteAnalysisRequestId++;
+    renderSiteAnalysis(null, statusText);
+
+    const markerSource = markerLayer?.getSource();
+    markerSource?.clear();
+    if (coords) {
+        const mapCoords = fromLonLat([coords.lng, coords.lat]);
+        olMap?.getView().animate({ center: mapCoords, zoom: 15, duration: 900 });
+        markerSource?.addFeature(new Feature(new Point(mapCoords)));
+    }
+    updateFeatureList();
+    updateSustainabilityScore();
+}
+
+function recordActiveSiteOnFeature(feature: Feature<Polygon | LineString | Point>) {
+    if (activeCoords) feature.set('siteCoords', { ...activeCoords });
+}
+
+function getFeatureDistanceFromActiveSiteKm(feature: Feature<Polygon | LineString | Point>): number | null {
+    if (!activeCoords) return null;
+    const geometry = feature.getGeometry();
+    if (!geometry) return null;
+
+    const extent = geometry.getExtent();
+    const [featureLng, featureLat] = toLonLat([
+        (extent[0] + extent[2]) / 2,
+        (extent[1] + extent[3]) / 2,
+    ]);
+    return distanceBetweenCoordinatesKm(activeCoords, { lat: featureLat, lng: featureLng });
+}
+
+function handleLocationInputChange() {
+    if (!landLocationInput) return;
+    const location = landLocationInput.value.trim();
+    if (!location) {
+        setActiveCoordinates(null, 'Enter coordinates or an address to set the active site.');
+        return;
+    }
+
+    try {
+        const coords = parseCoordinates(location);
+        setActiveCoordinates(
+            coords,
+            coords
+                ? 'Coordinates set and map centered. Select Analyze Site to fetch soil, weather, and air-quality estimates.'
+                : 'Address entered. Select Analyze Site to locate it and fetch public environmental estimates.'
+        );
+    } catch (error) {
+        setActiveCoordinates(null, error instanceof Error ? error.message : 'Enter valid site coordinates.');
+    }
+}
+
+async function handleAnalyzeSite() {
+    if (!landLocationInput || !soilTypeOutput) return;
+    const location = landLocationInput.value.trim();
+    if (!location) {
+        const message = 'Enter coordinates or an address first.';
+        soilTypeOutput.textContent = message;
+        if (siteAnalysisStatusEl) siteAnalysisStatusEl.textContent = message;
+        return;
+    }
+
+    const originalButtonText = getSoilTypeBtn?.textContent || 'Analyze Site';
+    if (getSoilTypeBtn) {
+        getSoilTypeBtn.disabled = true;
+        getSoilTypeBtn.innerHTML = '<div class="spinner-dark"></div>';
+    }
+    soilTypeOutput.classList.remove('has-data');
+    soilTypeOutput.textContent = 'Locating site and retrieving public data...';
+
+    let activeRequestId = ++siteAnalysisRequestId;
+    try {
+        const coords = parseCoordinates(location) || await geocodeLocation(location);
+        if (activeRequestId !== siteAnalysisRequestId) return;
+
+        setActiveCoordinates(coords, 'Fetching SoilGrids, Open-Meteo weather, and Open-Meteo air-quality data...');
+        activeRequestId = siteAnalysisRequestId;
+        const analysis = await generateSiteAnalysis(coords);
+        if (activeRequestId !== siteAnalysisRequestId) return;
+
+        siteAnalysis = analysis;
+        const updateStatus = analysis.sourceErrors.length
+            ? `Updated ${new Date(analysis.fetchedAtIso).toLocaleString()}. Some sources are unavailable: ${analysis.sourceErrors.join(', ')}; missing fields are labeled.`
+            : `Updated ${new Date(analysis.fetchedAtIso).toLocaleString()}. Values are public API estimates, not verified site measurements.`;
+        renderSiteAnalysis(analysis, updateStatus);
+        soilTypeOutput.textContent = analysis.soil.summary;
+        soilTypeOutput.classList.toggle('has-data', analysis.soil.provenance === 'API_ESTIMATE');
+        updateFeatureList();
+        updateSustainabilityScore();
+    } catch (error) {
+        if (activeRequestId !== siteAnalysisRequestId) return;
+        const message = error instanceof Error ? error.message : 'Could not locate or analyze this site.';
+        console.error('Site analysis failed:', error);
+        setActiveCoordinates(null, message);
+        soilTypeOutput.textContent = message;
+    } finally {
+        if (getSoilTypeBtn) {
+            getSoilTypeBtn.disabled = false;
+            getSoilTypeBtn.textContent = originalButtonText;
+        }
+    }
+}
 
 const landUseData = [
     {
@@ -1116,6 +1723,7 @@ function activateDrawTool(subToolId: string) {
         feature.set('featureId', featureId);
         feature.set('featureType', activePrimaryToolCategory);
         feature.set('toolSubType', subToolId);
+        recordActiveSiteOnFeature(feature);
         feature.setStyle(styleInfo.style); // Set the final style on the feature
 
         // We already have the feature in the drawSource from the interaction,
@@ -1222,6 +1830,7 @@ Do NOT include any other text, explanations, or markdown like \`\`\`json. Only r
             newFeature.set('featureId', featureId);
             newFeature.set('featureType', 'Polygon');
             newFeature.set('toolSubType', subToolId);
+            recordActiveSiteOnFeature(newFeature);
             newFeature.setStyle(styleInfo.style);
 
             // Add the new rich properties
@@ -1665,6 +2274,8 @@ function handleSaveSession() {
             currentStyleIndex,
             featureStyleCache,
             visibleFeatureTypes,
+            activeCoords,
+            site_env_json: siteAnalysis,
             // Also save form state
             setupState: {
                 persona: projectPersonaSelect?.value,
@@ -1742,11 +2353,28 @@ function loadSession() {
                 }
             }
 
+            const restoredCoords = isSiteCoordinates(sessionData.activeCoords) ? sessionData.activeCoords : null;
+            const locationCoords = parseCoordinates(setupState?.location || '');
+            const activeSite = restoredCoords || locationCoords;
+            setActiveCoordinates(activeSite, activeSite
+                ? 'Restored the saved active site. Re-run Analyze Site to refresh public data.'
+                : 'Set a site location and select Analyze Site to fetch public environmental estimates.');
+            const restoredAnalysis = sessionData.site_env_json as SiteAnalysis | null;
+            if (
+                restoredAnalysis &&
+                activeSite &&
+                isSiteCoordinates(restoredAnalysis.coords) &&
+                Math.abs(restoredAnalysis.coords.lat - activeSite.lat) < 0.00001 &&
+                Math.abs(restoredAnalysis.coords.lng - activeSite.lng) < 0.00001
+            ) {
+                siteAnalysis = restoredAnalysis;
+                renderSiteAnalysis(siteAnalysis, `Restored saved estimates from ${new Date(siteAnalysis.fetchedAtIso).toLocaleString()}.`);
+            }
 
             updateFeatureList();
             updateToolbarButtonStates();
             updateSustainabilityScore();
-            handleFocusOnDrawings(); // Zoom to the loaded project
+            if (!activeSite) handleFocusOnDrawings();
             console.log("Previous session loaded.");
 
         } catch (e) {
@@ -1838,17 +2466,22 @@ function calculateSustainabilityScore() {
         }
     });
     
-    // Normalize scores to a 0-100 scale. This is a heuristic and can be refined.
-    const normalizedEco = Math.max(0, Math.min(100, 50 + (rawEcoScore * modifier.eco) / Math.sqrt(features.length)));
-    const normalizedEff = Math.max(0, Math.min(100, 50 + (rawEffScore * modifier.eff) / Math.sqrt(features.length)));
-    
-    // Overall score is a weighted average
-    const overallScore = (normalizedEco * 0.6) + (normalizedEff * 0.4);
+    const mappedEco = Math.round(Math.max(0, Math.min(100, 50 + (rawEcoScore * modifier.eco) / Math.sqrt(features.length))));
+    const mappedEfficiency = Math.round(Math.max(0, Math.min(100, 50 + (rawEffScore * modifier.eff) / Math.sqrt(features.length))));
+    const siteEcologicalScore = siteAnalysis?.scores.ecological;
+    const siteDevelopmentScore = siteAnalysis?.scores.development;
+    const ecological = siteEcologicalScore === null || siteEcologicalScore === undefined
+        ? mappedEco
+        : Math.round(mappedEco * 0.7 + siteEcologicalScore * 0.3);
+    const efficiency = siteDevelopmentScore === null || siteDevelopmentScore === undefined
+        ? mappedEfficiency
+        : Math.round(mappedEfficiency * 0.7 + siteDevelopmentScore * 0.3);
+    const overallScore = ecological * 0.6 + efficiency * 0.4;
 
     return {
         overall: Math.round(overallScore),
-        ecological: Math.round(normalizedEco),
-        efficiency: Math.round(normalizedEff),
+        ecological,
+        efficiency,
     };
 }
 
@@ -1858,6 +2491,11 @@ function updateSustainabilityScore() {
     if (sustainabilityScoreValueEl) sustainabilityScoreValueEl.textContent = scores.overall.toString();
     if (ecologicalScoreValueEl) ecologicalScoreValueEl.textContent = scores.ecological.toString();
     if (efficiencyScoreValueEl) efficiencyScoreValueEl.textContent = scores.efficiency.toString();
+    if (scoreMethodExplainerEl) {
+        scoreMethodExplainerEl.textContent = siteAnalysis
+            ? 'Ecological = 70% mapped-feature score + 30% AQI site indicator; development = 70% mapped-feature score + 30% available wind/solar indicator. Overall = 60% ecological + 40% development. Missing source data is excluded; values are planning heuristics.'
+            : 'Scores are currently based on mapped features only. Analyze the active site to add AQI, wind, and solar indicators to the ecological and development scores.';
+    }
     updateGenerateBlueprintButtonState();
 }
 
@@ -1952,6 +2590,13 @@ function updateFeatureList() {
                     </div>
                 `;
                 li.innerHTML = html;
+                const siteDistanceKm = getFeatureDistanceFromActiveSiteKm(feature);
+                if (siteDistanceKm !== null && siteDistanceKm > 1) {
+                    const warning = document.createElement('div');
+                    warning.className = 'feature-site-warning';
+                    warning.textContent = `⚠ Approx. ${siteDistanceKm.toFixed(1)} km from active site; check coordinate alignment.`;
+                    li.querySelector('.feature-details')?.appendChild(warning);
+                }
                 measurementOutputEl.appendChild(li);
              });
         });
@@ -2066,76 +2711,6 @@ function updateGenerateBlueprintButtonState() {
 }
 
 
-async function handleGetSoilType() {
-    if (!landLocationInput || !soilTypeOutput || !ai) return;
-
-    const location = landLocationInput.value.trim();
-    if (!location) {
-        soilTypeOutput.textContent = 'Please enter a location first.';
-        return;
-    }
-
-    const originalButtonText = getSoilTypeBtn?.textContent;
-    if (getSoilTypeBtn) {
-        getSoilTypeBtn.disabled = true;
-        getSoilTypeBtn.innerHTML = '<div class="spinner-dark"></div>';
-    }
-    soilTypeOutput.classList.remove('has-data');
-    soilTypeOutput.textContent = 'Analyzing location...';
-
-    try {
-        // Step 1: Geocode the location to get lat/lon
-        let geocodeResponse = await ai.models.generateContent({
-            model: "gemini-2.5-flash-preview-04-17",
-            contents: `Geocode the following location and return only a JSON object with "lat" and "lon" keys. Location: "${location}"`,
-            config: { responseMimeType: "application/json" }
-        });
-
-        let jsonStr = geocodeResponse.text.trim();
-        const fenceRegex = /^```(\w*)?\s*\n?(.*?)\n?\s*```$/s;
-        let match = jsonStr.match(fenceRegex);
-        if (match && match[2]) {
-            jsonStr = match[2].trim();
-        }
-        const coordsRaw = JSON.parse(jsonStr);
-
-        const coords = {
-            lat: parseFloat(coordsRaw.lat),
-            lon: parseFloat(coordsRaw.lon)
-        };
-
-        if (isNaN(coords.lat) || isNaN(coords.lon)) {
-            throw new Error("Could not determine valid coordinates from the location provided.");
-        }
-
-        // Center map and drop pin
-        if (olMap && markerLayer) {
-            const mapCoords = fromLonLat([coords.lon, coords.lat]);
-            olMap.getView().animate({ center: mapCoords, zoom: 15, duration: 1500 });
-            markerLayer.getSource()?.clear();
-            markerLayer.getSource()?.addFeature(new Feature(new Point(mapCoords)));
-        }
-
-        // Step 2: Get soil type for the coordinates
-        let soilResponse = await ai.models.generateContent({
-             model: "gemini-2.5-flash-preview-04-17",
-            contents: `Based on global soil databases, what are the likely soil characteristics for latitude ${coords.lat} and longitude ${coords.lon}? Provide a concise, one-paragraph summary covering type, texture, and key properties.`
-        });
-        
-        soilTypeOutput.innerHTML = `<strong>Soil Analysis for ${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}:</strong> ${soilResponse.text}`;
-        soilTypeOutput.classList.add('has-data');
-
-    } catch (error) {
-        console.error("Error in soil type analysis:", error);
-        soilTypeOutput.textContent = 'Could not analyze soil type. Please try a different location or check your connection.';
-    } finally {
-        if (getSoilTypeBtn) {
-            getSoilTypeBtn.disabled = false;
-            getSoilTypeBtn.textContent = originalButtonText;
-        }
-    }
-}
-
 // --- Blueprint Generation ---
 function compileFeatureDataForAI(): string {
     if (!drawSource) return "No features have been mapped.";
@@ -2164,82 +2739,189 @@ function compileFeatureDataForAI(): string {
 }
 
 
-async function handleGenerateBlueprintClick() {
-    if (!ai || !blueprintModalBackdrop || !blueprintContent) return;
-
-    blueprintContent.innerHTML = `
-        <div class="blueprint-loading">
-            <h2>✨ Generating Your Custom Green Blueprint...</h2>
-            <p>Our AI is analyzing your plan, applying sustainability principles, and drafting your report. This may take a moment.</p>
-            <div class="spinner-large"></div>
-        </div>`;
-    blueprintModalBackdrop.classList.remove('hidden');
-
-    const persona = projectPersonaSelect?.value;
-    const location = landLocationInput?.value;
-    const purpose = definePurposeSelect?.value;
-    const sustainabilityGoal = sustainabilityGoalSelect?.value;
-    const landClassification = {
-        type: landTypeSelect?.value,
-        category: useCaseCategorySelect?.value,
-        example: exampleSelect?.value,
+function escapeBlueprintHtml(value: string): string {
+    const entities: Record<string, string> = {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
     };
-    const featureData = compileFeatureDataForAI();
+    return value.replace(/[&<>"']/g, character => entities[character] || character);
+}
+
+function getSelectedLabel(select: HTMLSelectElement | null): string {
+    return select?.selectedOptions[0]?.textContent?.trim() || select?.value || 'Not specified';
+}
+
+function buildLocalBlueprintHtml(mapSnapshot: string): string {
+    const persona = getSelectedLabel(projectPersonaSelect);
+    const location = landLocationInput?.value.trim() || 'Unspecified location';
+    const purpose = getSelectedLabel(definePurposeSelect);
+    const goal = getSelectedLabel(sustainabilityGoalSelect);
+    const landType = getSelectedLabel(landTypeSelect);
+    const useCase = getSelectedLabel(useCaseCategorySelect);
+    const example = getSelectedLabel(exampleSelect);
     const scores = calculateSustainabilityScore();
-    const soilInfo = soilTypeOutput?.classList.contains('has-data') ? soilTypeOutput.innerText : "Not analyzed.";
+    const features = drawSource?.getFeatures() || [];
+    const featureCounts: Record<string, number> = Object.create(null);
+    const featureRows = features.map(feature => {
+        const subtype = String(feature.get('toolSubType') || 'Feature');
+        const displayName = subtype.replace(/([A-Z])/g, ' $1').trim();
+        featureCounts[subtype] = (featureCounts[subtype] || 0) + 1;
+        const featureId = escapeBlueprintHtml(String(feature.get('featureId') || 'N/A'));
+        const tag = escapeBlueprintHtml(String(feature.get('userTag') || 'No tag'));
+        const geometry = feature.getGeometry();
+        let details = 'Geometry details unavailable.';
+        if (geometry instanceof Polygon) {
+            details = `Area: ${formatArea(getArea(geometry, { projection: GEODESIC_PROJECTION }))}`;
+        } else if (geometry instanceof LineString) {
+            details = `Length: ${formatLength(getLength(geometry, { projection: GEODESIC_PROJECTION }))}`;
+        } else if (geometry instanceof Point) {
+            const [lon, lat] = toLonLat(geometry.getCoordinates());
+            details = `Coordinates: ${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+        }
+        const distanceFromSite = getFeatureDistanceFromActiveSiteKm(feature);
+        const alignmentWarning = distanceFromSite !== null && distanceFromSite > 1
+            ? ` <strong>Coordinate warning:</strong> about ${distanceFromSite.toFixed(1)} km from the active site.`
+            : '';
+        return `<li><strong>${escapeBlueprintHtml(displayName)} #${featureId}</strong> — ${escapeBlueprintHtml(details)}; tag: ${tag}.${alignmentWarning}</li>`;
+    });
 
-    const environmentalData = await fetchEnvironmentalDataForBlueprint(location!);
-
-    const prompt = `
-        You are a world-class sustainability consultant and land-use planner creating a "Preliminary Green Blueprint" document.
-        The output MUST be in well-structured HTML format, using only h1, h2, p, ul, li, table, th, tr, td, strong, and em tags. Do not include a \`<html>\` or \`<body>\` tag.
-        
-        Here is the project data:
-        - **Project Persona:** ${persona}
-        - **Location:** ${location}
-        - **Stated Purpose:** ${purpose}
-        - **Primary Sustainability Goal:** ${sustainabilityGoal}
-        - **Land Classification:** Type: ${landClassification.type}, Category: ${landClassification.category}, Example: ${landClassification.example}
-        - **Current Environmental Conditions:** ${environmentalData}
-        - **Soil Analysis:** ${soilInfo}
-        - **Sustainability Score:** Overall: ${scores.overall}, Ecological: ${scores.ecological}, Efficiency: ${scores.efficiency}
-        - **Mapped Features Data:**
-        ${featureData}
-
-        **Instructions:**
-        1.  **Title:** Start with a heading titled "Preliminary Green Blueprint for ${location}".
-        2.  **Project Overview:** Write a heading titled "Project Overview" followed by a paragraph summarizing the project based on the persona, purpose, and goals.
-        3.  **Mapped Features Analysis:** Create a heading titled "Analysis of Mapped Features". Write a paragraph analyzing the user's plan. Comment on the layout, the types of features used, and how they relate to each other. If there are features inside other features (e.g., a 'Structure' inside a 'PlanningZone'), you MUST comment on this spatial relationship and its implications.
-        4.  **Sustainability Insights:** Create a heading titled "Sustainability & Land Potential Insights". Based on the scores, soil type, and mapped features, provide actionable recommendations. Address the user's stated sustainability goal directly. Frame this from the perspective of their chosen persona.
-        5.  **Recommendations Table:** Create a heading titled "Actionable Recommendations". Then, create a table with two columns: "Recommendation" and "Rationale & Impact". Provide 3-5 specific, actionable recommendations in the table.
-        6.  **Concluding Remarks:** End with a heading titled "Next Steps" and a concluding paragraph that encourages the user to refine their plan and consult with local experts.
-        7.  **Tone:** Maintain a professional, encouraging, and expert tone throughout.
-    `;
-    
-    try {
-        const response = await ai.models.generateContent({
-             model: "gemini-2.5-flash-preview-04-17",
-             contents: prompt,
-        });
-        
-        let htmlContent = response.text;
-        
-        // Add map snapshot to the top
-        const mapCanvas = document.querySelector('#map canvas') as HTMLCanvasElement;
-        const dataUrl = mapCanvas.toDataURL('image/png');
-        htmlContent = `<img id="blueprint-map-snapshot" src="${dataUrl}" alt="Map Snapshot of the Plan">` + htmlContent;
-
-        blueprintContent.innerHTML = htmlContent;
-
-    } catch (error) {
-        console.error("Error generating blueprint:", error);
-        blueprintContent.innerHTML = `
-            <h2>Generation Failed</h2>
-            <p>We're sorry, but the AI failed to generate the blueprint. This can sometimes happen due to high server load or a network issue.</p>
-            <p><strong>Error Details:</strong> ${error instanceof Error ? error.message : String(error)}</p>
-            <p>Please try again in a few moments.</p>
-        `;
+    const featureSummary = Object.entries(featureCounts)
+        .map(([type, count]) => `${count} ${type.replace(/([A-Z])/g, ' $1').trim()}`)
+        .join(', ');
+    const pointRelationships: string[] = [];
+    for (const pointFeature of features) {
+        const pointGeometry = pointFeature.getGeometry();
+        if (!(pointGeometry instanceof Point)) continue;
+        const pointType = String(pointFeature.get('toolSubType') || 'Point feature').replace(/([A-Z])/g, ' $1').trim();
+        for (const zoneFeature of features) {
+            const zoneType = String(zoneFeature.get('toolSubType') || '');
+            const zoneGeometry = zoneFeature.getGeometry();
+            if (
+                zoneGeometry instanceof Polygon &&
+                ['PlanningZone', 'ConservationArea', 'ExclusionZone'].includes(zoneType) &&
+                zoneGeometry.intersectsCoordinate(pointGeometry.getCoordinates())
+            ) {
+                const zoneName = zoneType.replace(/([A-Z])/g, ' $1').trim();
+                pointRelationships.push(`${pointType} #${String(pointFeature.get('featureId') || 'N/A')} is inside ${zoneName} #${String(zoneFeature.get('featureId') || 'N/A')}`);
+            }
+        }
     }
+
+    const hasWaterFeatures = features.some(feature =>
+        ['WaterCatchment', 'Pond', 'DrainageLine', 'Swale'].includes(String(feature.get('toolSubType') || ''))
+    );
+    const hasEcologicalFeatures = features.some(feature =>
+        ['ConservationArea', 'VegetationPoint'].includes(String(feature.get('toolSubType') || ''))
+    );
+    const hasInfrastructure = features.some(feature =>
+        ['Road', 'Structure', 'UtilityCorridor'].includes(String(feature.get('toolSubType') || ''))
+    );
+    const goalAdvice: Record<string, { recommendation: string; rationale: string }> = {
+        'water-security': { recommendation: 'Prioritize water security', rationale: 'Check catchment boundaries, seasonal runoff, storage capacity, and water demand before sizing water infrastructure.' },
+        'biodiversity-enhancement': { recommendation: 'Strengthen habitat connectivity', rationale: 'Retain existing vegetation and connect habitat areas with locally appropriate native planting.' },
+        'carbon-offset': { recommendation: 'Protect and expand long-lived vegetation', rationale: 'Estimate carbon benefits from a locally suitable planting and maintenance plan; avoid treating the estimate as a verified offset.' },
+        'renewable-energy': { recommendation: 'Assess renewable energy opportunities', rationale: 'Compare solar or other locally suitable generation against site constraints, demand, shading, and grid access.' },
+        'circular-economy': { recommendation: 'Plan for resource reuse', rationale: 'Identify opportunities to reduce construction waste, reuse materials, and safely reuse water and organic matter.' },
+        'food-security': { recommendation: 'Support resilient local food production', rationale: 'Match crops and production areas to verified soil, water availability, and local growing conditions.' },
+        'climate-resilience': { recommendation: 'Design for local climate hazards', rationale: 'Review flood, heat, drought, fire, and storm exposure using authoritative local hazard information.' },
+    };
+    const goalKey = sustainabilityGoalSelect?.value || '';
+    const goalRecommendation = goalAdvice[goalKey] || {
+        recommendation: `Advance the goal: ${goal}`,
+        rationale: `Set measurable targets for ${goal.toLowerCase()} and review progress during each design stage.`,
+    };
+    const recommendations = [
+        goalRecommendation,
+        {
+            recommendation: hasWaterFeatures ? 'Verify and protect mapped water features' : 'Map drainage and water management',
+            rationale: hasWaterFeatures
+                ? 'Confirm mapped flows and water features in the field; maintain safe setbacks and avoid blocking natural drainage.'
+                : 'Identify drainage paths, runoff sources, and storage options before fixing building or planting locations.',
+        },
+        {
+            recommendation: hasEcologicalFeatures ? 'Maintain ecological areas and buffers' : 'Add native habitat and vegetation areas',
+            rationale: hasEcologicalFeatures
+                ? 'Protect mapped conservation areas and significant trees, and plan connected buffers with locally native species.'
+                : 'Identify existing habitat and trees, then reserve connected areas for locally native vegetation.',
+        },
+        {
+            recommendation: hasInfrastructure ? 'Reduce infrastructure footprint' : 'Plan low-impact access and services',
+            rationale: hasInfrastructure
+                ? 'Review mapped access and structures for permeable surfaces, compact layouts, and reduced disturbance.'
+                : 'Route future access and utilities to minimize land disturbance and avoid sensitive areas.',
+        },
+        {
+            recommendation: siteAnalysis && isNearManjhawali(siteAnalysis.coords)
+                ? 'Complete flood and water-table due diligence'
+                : 'Complete local site and regulatory checks',
+            rationale: siteAnalysis && isNearManjhawali(siteAnalysis.coords)
+                ? 'The supplied Manjhawali/Yamuna corridor context calls for confirming SIT-206/SIT-207 applicability, flood exposure, groundwater level, soil profile, utilities, and permits with local qualified sources.'
+                : 'Verify soil, slope, drainage, utilities, ownership, permits, and applicable environmental constraints with qualified local sources.',
+        },
+    ];
+
+    const scoreDescription = scores.overall >= 75
+        ? 'The current combined plan and available site-indicator score is relatively strong.'
+        : scores.overall >= 50
+            ? 'The current combined plan and available site-indicator score indicates opportunities to strengthen the design.'
+            : 'The current combined plan and available site-indicator score suggests the design would benefit from additional sustainability measures.';
+    const soilInfo = siteAnalysis?.soil.summary
+        || 'No soil assessment is available. Verify soil conditions through an appropriate local assessment.';
+    const siteDataSummary = siteAnalysis
+        ? `<p><strong>Active coordinates:</strong> ${siteAnalysis.coords.lat.toFixed(5)}, ${siteAnalysis.coords.lng.toFixed(5)}. <strong>Soil (${escapeBlueprintHtml(siteAnalysis.soil.provenance)}):</strong> ${escapeBlueprintHtml(soilInfo)}</p>
+        <p><strong>Sun (${escapeBlueprintHtml(siteAnalysis.sunPath.provenance)}):</strong> sunrise ${escapeBlueprintHtml(formatSiteTime(siteAnalysis.sunPath.sunrise))}, sunset ${escapeBlueprintHtml(formatSiteTime(siteAnalysis.sunPath.sunset))}; low/high-season noon altitude ${siteAnalysis.sunPath.winterNoonAltDeg}° / ${siteAnalysis.sunPath.summerNoonAltDeg}°; current GHI ${siteAnalysis.sunPath.ghiWm2 === undefined ? 'unavailable' : `${siteAnalysis.sunPath.ghiWm2} W/m²`}; daily radiation ${siteAnalysis.sunPath.dailyGhiMJm2 === undefined ? 'unavailable' : `${siteAnalysis.sunPath.dailyGhiMJm2.toFixed(1)} MJ/m²`}.</p>
+        <p><strong>Wind (${escapeBlueprintHtml(siteAnalysis.wind.provenance)}):</strong> ${siteAnalysis.wind.speedMs === undefined ? 'unavailable' : `${siteAnalysis.wind.speedMs.toFixed(1)} m/s`}, direction ${siteAnalysis.wind.directionDeg === undefined ? 'unavailable' : `${Math.round(siteAnalysis.wind.directionDeg)}°`}, gust ${siteAnalysis.wind.gustMs === undefined ? 'unavailable' : `${siteAnalysis.wind.gustMs.toFixed(1)} m/s`}, calm-hour share ${siteAnalysis.wind.calmHourPercent === undefined ? 'unavailable' : `${siteAnalysis.wind.calmHourPercent}%`}.</p>
+        <p><strong>Air quality (${escapeBlueprintHtml(siteAnalysis.aqi.provenance)}):</strong> US AQI ${siteAnalysis.aqi.usAqi === undefined ? 'unavailable' : Math.round(siteAnalysis.aqi.usAqi)} (${escapeBlueprintHtml(siteAnalysis.aqi.category)}), PM2.5 ${siteAnalysis.aqi.pm25 === undefined ? 'unavailable' : `${siteAnalysis.aqi.pm25.toFixed(1)} µg/m³`}, PM10 ${siteAnalysis.aqi.pm10 === undefined ? 'unavailable' : `${siteAnalysis.aqi.pm10.toFixed(1)} µg/m³`}, 24h/7d peak ${siteAnalysis.aqi.peak24h === undefined ? 'unavailable' : Math.round(siteAnalysis.aqi.peak24h)} / ${siteAnalysis.aqi.peak7d === undefined ? 'unavailable' : Math.round(siteAnalysis.aqi.peak7d)}.</p>
+        <p><strong>Site scores:</strong> ecological ${siteAnalysis.scores.ecological === null ? 'unavailable' : `${siteAnalysis.scores.ecological}/100`}; development ${siteAnalysis.scores.development === null ? 'unavailable' : `${siteAnalysis.scores.development}/100`}; combined ${siteAnalysis.scores.overall === null ? 'unavailable' : `${siteAnalysis.scores.overall}/100`}. Sources: SoilGrids and Open-Meteo estimates; retrieved ${escapeBlueprintHtml(new Date(siteAnalysis.fetchedAtIso).toLocaleString())}.${siteAnalysis.sourceErrors.length ? ` Unavailable sources: ${escapeBlueprintHtml(siteAnalysis.sourceErrors.join(', '))}.` : ''}</p>`
+        : '<p>No site baseline was fetched. The current score is based on mapped features only; select Analyze Site to fetch public estimates.</p>';
+    const relationshipSummary = pointRelationships.length
+        ? `<p>Point-in-zone checks: ${pointRelationships.map(escapeBlueprintHtml).join('; ')}.</p>`
+        : '<p>No mapped point features were found inside the drawn planning, conservation, or exclusion zones. This check covers points only; verify other spatial relationships during detailed design.</p>';
+    const featureList = featureRows.length
+        ? `<ul>${featureRows.join('')}</ul>`
+        : '<p>No mapped features are available.</p>';
+    const recommendationsTable = recommendations.map(item =>
+        `<tr><td>${escapeBlueprintHtml(item.recommendation)}</td><td>${escapeBlueprintHtml(item.rationale)}</td></tr>`
+    ).join('');
+
+    return `${mapSnapshot}
+        <h1>Preliminary Green Blueprint for ${escapeBlueprintHtml(location)}</h1>
+        <p><em>Locally generated from your project setup and map. This planning draft does not require an AI service and is not a substitute for site investigation or professional review.</em></p>
+        <h2>Project Overview</h2>
+        <p>Prepared for a ${escapeBlueprintHtml(persona)}. The stated purpose is ${escapeBlueprintHtml(purpose)}, with a primary sustainability goal of ${escapeBlueprintHtml(goal)}. The selected land classification is ${escapeBlueprintHtml(landType)} — ${escapeBlueprintHtml(useCase)} (${escapeBlueprintHtml(example)}).</p>
+        <h2>Analysis of Mapped Features</h2>
+        <p>The plan contains ${features.length} mapped feature${features.length === 1 ? '' : 's'}${featureSummary ? `: ${escapeBlueprintHtml(featureSummary)}` : ''}. These mapped items describe the current concept and should be checked against surveyed site conditions.</p>
+        ${relationshipSummary}
+        ${featureList}
+        <h2>Sustainability &amp; Land Potential Insights</h2>
+        <p>${scoreDescription} Current heuristic scores: overall ${scores.overall}/100, ecological ${scores.ecological}/100, and development ${scores.efficiency}/100. Where available, each subscore blends mapped features (70%) with its site indicator (30%); overall weights ecological at 60% and development at 40%. AQI informs ecological; wind and solar radiation inform development. Soil is presented with provenance but not scored without parcel-specific drainage data. These are planning indicators, not certified assessments.</p>
+        ${siteDataSummary}
+        <p>SoilGrids and Open-Meteo values are model/API estimates, not verified parcel measurements. Confirm flood, water-table, soil, air-quality, and solar conditions with appropriate local sources before design decisions.</p>
+        <h2>Actionable Recommendations</h2>
+        <table><thead><tr><th>Recommendation</th><th>Rationale &amp; Impact</th></tr></thead><tbody>${recommendationsTable}</tbody></table>
+        <h2>Next Steps</h2>
+        <p>Refine the mapped layout, check the recommendations against verified site information, and consult local planning, environmental, and engineering professionals before implementation.</p>`;
+}
+
+function handleGenerateBlueprintClick() {
+    if (!blueprintModalBackdrop || !blueprintContent) return;
+
+    let mapSnapshot = '';
+    try {
+        const mapCanvas = document.querySelector('#map canvas') as HTMLCanvasElement | null;
+        if (mapCanvas) {
+            const dataUrl = mapCanvas.toDataURL('image/png');
+            mapSnapshot = `<img id="blueprint-map-snapshot" src="${dataUrl}" alt="Map snapshot of the plan">`;
+        }
+    } catch (error) {
+        console.warn("Could not include a map snapshot in the blueprint:", error);
+    }
+
+    blueprintContent.innerHTML = buildLocalBlueprintHtml(mapSnapshot);
+    blueprintModalBackdrop.classList.remove('hidden');
 }
 
 // --- Blueprint Modal Listeners ---
@@ -2287,7 +2969,7 @@ if (blueprintDownloadPdfBtn && blueprintContent) {
 if (blueprintEmailBtn) {
     blueprintEmailBtn.addEventListener('click', () => {
          const subject = `Green Blueprint for: ${landLocationInput?.value || 'My Project'}`;
-         const body = `Hello,\n\nPlease find my preliminary green blueprint attached, created using ThePlanner.Green AI.\n\nThis plan outlines the proposed development for the site at ${landLocationInput?.value || '[Location]'}.\n\nKey Purpose: ${definePurposeSelect?.value || '[Purpose]'}\nSustainability Goal: ${sustainabilityGoalSelect?.value || '[Goal]'}\n\nI look forward to discussing this further.\n\nBest regards,`;
+         const body = `Hello,\n\nPlease find my preliminary green blueprint attached, created using ThePlanner.Green.\n\nThis plan outlines the proposed development for the site at ${landLocationInput?.value || '[Location]'}.\n\nKey Purpose: ${definePurposeSelect?.value || '[Purpose]'}\nSustainability Goal: ${sustainabilityGoalSelect?.value || '[Goal]'}\n\nI look forward to discussing this further.\n\nBest regards,`;
          window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
     });
 }
@@ -2311,7 +2993,7 @@ const tourSteps = [
     {
         element: '#land-location',
         title: 'Set Your Location',
-        text: 'Enter an address or coordinates. The map will center on your location. Try the "Soil Type" button for a quick analysis!',
+        text: 'Enter an address or coordinates. The map will center on your active site. Select "Analyze Site" for public soil, sun, wind, and air-quality estimates.',
         position: 'bottom'
     },
     {
@@ -2347,13 +3029,13 @@ const tourSteps = [
     {
         element: '[data-tab="analyze"]',
         title: '3. Analyze & Generate',
-        text: 'Once you have a plan, come here to see your Sustainability Score and generate the final AI Blueprint.',
+        text: 'Once you have a plan, come here to see your Sustainability Score and generate your local Green Blueprint without an AI connection.',
         position: 'bottom'
     },
     {
         element: '#generate-blueprint-btn',
-        title: 'Generate AI Blueprint',
-        text: 'This is the main event! Click here to get a detailed, AI-generated report on your project in PDF format.',
+        title: 'Generate Green Blueprint',
+        text: 'Click here to build a project report locally from your setup and mapped features, then download it as a PDF. No AI connection is needed.',
         position: 'top'
     },
     {
@@ -2470,8 +3152,8 @@ function initializeApp() {
     populateLandClassificationDropdowns();
 
     // Attach event listeners
-    if (getSoilTypeBtn) getSoilTypeBtn.addEventListener('click', handleGetSoilType);
-    if (landLocationInput) landLocationInput.addEventListener('change', updateGenerateBlueprintButtonState);
+    if (getSoilTypeBtn) getSoilTypeBtn.addEventListener('click', handleAnalyzeSite);
+    if (landLocationInput) landLocationInput.addEventListener('change', handleLocationInputChange);
     if (projectPersonaSelect) projectPersonaSelect.addEventListener('change', () => {
         updateSustainabilityScore();
         initializeChat(); // Re-initialize chat with new persona
@@ -2505,10 +3187,13 @@ function initializeApp() {
     if (currentLocationBtn) {
         currentLocationBtn.addEventListener('click', () => {
             navigator.geolocation.getCurrentPosition(position => {
-                const coords = fromLonLat([position.coords.longitude, position.coords.latitude]);
-                olMap.getView().animate({ center: coords, zoom: 16, duration: 1000 });
-                markerLayer?.getSource()?.clear();
-                markerLayer?.getSource()?.addFeature(new Feature(new Point(coords)));
+                const coords = {
+                    lat: position.coords.latitude,
+                    lng: position.coords.longitude,
+                };
+                if (landLocationInput) landLocationInput.value = `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
+                setActiveCoordinates(coords, 'Device location set and map centered. Select Analyze Site to fetch public environmental estimates.');
+                updateGenerateBlueprintButtonState();
             }, () => {
                 alert('Could not get your location. Please ensure location services are enabled.');
             });

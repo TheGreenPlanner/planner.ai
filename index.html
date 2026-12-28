@@ -59,10 +59,10 @@
                                 <label for="land-location">📍 Enter Land Location</label>
                                 <div class="input-with-button">
                                     <input type="text" id="land-location" name="land-location" placeholder="Address, lat,lon (e.g., 40.7128, -74.0060)">
-                                    <button id="get-soil-type-btn" class="cta-button">Soil Type</button>
+                                    <button id="get-soil-type-btn" class="cta-button">Analyze Site</button>
                                 </div>
                                 <div id="soil-type-output" class="feature-output-description">
-                                    Map will center. Click 'Soil Type' for analysis.
+                                    Enter coordinates or an address, then analyze the site for soil, sun, wind, and air-quality context.
                                 </div>
                             </div>
                             <div class="feature-step">
@@ -199,10 +199,10 @@
             <!-- Analyze Tab -->
              <div id="tab-analyze" class="panel-tab-content">
                  <section class="analysis-section" aria-labelledby="analysis-title">
-                     <h3 id="analysis-title">AI Blueprint & Analysis</h3>
-                     <p class="analysis-description">Generate a comprehensive report based on your project setup and mapped features.</p>
+                     <h3 id="analysis-title">Green Blueprint & Analysis</h3>
+                     <p class="analysis-description">Build a project report locally from your setup, mapped features, and sustainability scores. No AI connection is needed.</p>
                       <div class="cta-buttons">
-                        <button id="generate-blueprint-btn" class="cta-primary" aria-label="Generate AI Blueprint" disabled>✨ Generate AI Blueprint</button>
+                        <button id="generate-blueprint-btn" class="cta-primary" aria-label="Generate Green Blueprint" disabled>✨ Generate Green Blueprint</button>
                     </div>
                  </section>
                  
@@ -218,17 +218,57 @@
                         <div class="metric-card">
                             <h4>Ecological Health</h4>
                             <p id="ecological-score-value" class="metric-value">0</p>
-                            <p class="metric-description">Biodiversity & Water</p>
+                            <p class="metric-description">Mapped features + site AQI</p>
                         </div>
                         <div class="metric-card">
                             <h4>Development Efficiency</h4>
                             <p id="efficiency-score-value" class="metric-value">0</p>
-                             <p class="metric-description">Layout & Infrastructure</p>
+                             <p class="metric-description">Mapped features + site wind/solar</p>
                         </div>
                     </div>
-                    <p class="analysis-description metric-explainer">
-                        This score reflects the regenerative potential of your plan based on your persona and mapped features. Higher is better!
+                    <p id="score-method-explainer" class="analysis-description metric-explainer">
+                        Map-only until site analysis is available. After analysis, ecological and development scores blend mapped-feature scores (70%) with available site indicators (30%); overall is 60% ecological and 40% development.
                     </p>
+                 </section>
+
+                 <section class="site-baseline-section" aria-labelledby="site-baseline-title">
+                     <h3 id="site-baseline-title">Site Environmental Baseline</h3>
+                     <p id="site-analysis-status" class="analysis-description" aria-live="polite">Set a site location and select Analyze Site to fetch public environmental estimates.</p>
+                     <p id="site-analysis-coordinates" class="site-coordinates">Active site: not set</p>
+                     <div class="site-data-grid">
+                         <article class="site-data-card">
+                             <h4>Soil &amp; Hydrology</h4>
+                             <p id="soil-baseline-value">No site data yet.</p>
+                             <span id="soil-baseline-provenance" class="provenance-badge provenance-missing">MISSING_DATA</span>
+                         </article>
+                         <article class="site-data-card">
+                             <h4>Sun Path &amp; Solar</h4>
+                             <svg id="sun-path-chart" class="site-chart" viewBox="0 0 220 100" role="img" aria-label="Seasonal solar noon altitude comparison">
+                                 <path class="sun-horizon" d="M10 90 H210"></path>
+                                 <polyline id="sun-winter-arc" class="sun-winter-arc" points=""></polyline>
+                                 <polyline id="sun-summer-arc" class="sun-summer-arc" points=""></polyline>
+                             </svg>
+                             <p id="sun-baseline-value">No site data yet.</p>
+                             <span id="sun-baseline-provenance" class="provenance-badge provenance-missing">MISSING_DATA</span>
+                         </article>
+                         <article class="site-data-card">
+                             <h4>Wind</h4>
+                             <div class="wind-compass" aria-label="Prevailing wind direction">
+                                 <span id="wind-compass-arrow" aria-hidden="true">↑</span>
+                             </div>
+                             <p id="wind-baseline-value">No site data yet.</p>
+                             <span id="wind-baseline-provenance" class="provenance-badge provenance-missing">MISSING_DATA</span>
+                         </article>
+                         <article class="site-data-card">
+                             <h4>Air Quality</h4>
+                             <svg id="aqi-sparkline" class="site-chart aqi-sparkline" viewBox="0 0 220 70" role="img" aria-label="Recent hourly US AQI readings">
+                                 <polyline id="aqi-sparkline-line" points=""></polyline>
+                             </svg>
+                             <p id="aqi-baseline-value">No site data yet.</p>
+                             <span id="aqi-baseline-provenance" class="provenance-badge provenance-missing">MISSING_DATA</span>
+                         </article>
+                     </div>
+                     <p id="site-score-breakdown" class="analysis-description site-score-breakdown">Site indicators are not included until their source data is available.</p>
                  </section>
 
              </div>
@@ -333,7 +373,7 @@
             </div>
             <div id="blueprint-modal-content-wrapper" class="blueprint-modal-content-wrapper">
                 <div id="blueprint-content" class="blueprint-content">
-                    <!-- AI-generated content will be inserted here -->
+                    <!-- Locally generated blueprint content will be inserted here -->
                 </div>
             </div>
             <div class="blueprint-modal-footer">
